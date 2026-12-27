@@ -211,7 +211,7 @@ class CallAudioServer private constructor(private val token: ByteArray) {
             media?.close()
             media = null
             val opened = runCatching { next.open() }.onFailure {
-                log("Couldn't open call audio: ${it.javaClass.simpleName}")
+                log("Couldn't open call audio: ${it.javaClass.simpleName}, cause=${causes(it)}")
             }
             if (opened.isFailure || next.record == null || (!redirect && next.track == null)) {
                 if (opened.exceptionOrNull() is HandsetIsolationException) next.stage = Stage.ISOLATION
@@ -346,6 +346,10 @@ class CallAudioServer private constructor(private val token: ByteArray) {
                     if (!waitedForTelecom) log("Waiting for Telecom to report the cellular call")
                     waitedForTelecom = true
                 } else if (inCall) {
+                    if (waitedForTelecom) {
+                        log("Telecom ready ${SystemClock.elapsedRealtime() - startedAt}ms after the audio request")
+                        waitedForTelecom = false
+                    }
                     // TX can appear later than MODE_IN_CALL. Don't mute a handset with no available route.
                     if (!interceptionChecked) interceptionChecked = checkInterception()
                     if (interceptionChecked && record == null) {
@@ -1793,8 +1797,13 @@ class CallAudioServer private constructor(private val token: ByteArray) {
             }
         }
 
+        // Test builds: name the check that failed. These messages are fixed developer text.
+        private fun causes(error: Throwable) = generateSequence(error.cause) { it.cause }.take(4)
+            .joinToString(" <- ") { "${it.javaClass.simpleName}: ${it.message}" }
+
         private fun log(message: String) {
             System.err.println("$PROCESS_NAME: $message")
+            runCatching { android.util.Log.i("EzcallHelper", message) }
             synchronized(history) {
                 history.addLast("${SystemClock.elapsedRealtime() / 1000}s $message")
                 while (history.size > LOG_LINES) history.removeFirst()

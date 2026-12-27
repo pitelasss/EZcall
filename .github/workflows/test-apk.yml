@@ -1,0 +1,55 @@
+name: Test APK
+
+on:
+  push:
+    branches: [test-apk]
+
+permissions:
+  contents: write
+
+jobs:
+  sender:
+    name: Build unsigned Sender (ARM64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select JDK 21
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358'
+          log-accepted-android-sdk-licenses: false
+      - name: Build
+        id: build
+        working-directory: android
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          bash ./gradlew --no-daemon :app:assembleRelease -PsenderAbi=arm64 2>&1 | tee "$RUNNER_TEMP/out/build.log"
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/out/ezcall-sender-arm64-unsigned.apk"
+      - name: Unit tests
+        if: success()
+        continue-on-error: true
+        working-directory: android
+        run: |
+          set -o pipefail
+          bash ./gradlew --no-daemon :app:testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/out/tests.log"
+      - name: Publish the result to the test-apk-output branch
+        if: always()
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          cd "$RUNNER_TEMP/out"
+          echo "commit=$GITHUB_SHA build=${{ steps.build.outcome }}" > status.txt
+          git init -q -b test-apk-output .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Test build of $GITHUB_SHA"
+          git push -q --force "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git" test-apk-output
