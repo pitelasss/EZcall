@@ -44,6 +44,16 @@ internal fun audioBeforeControl(controlIsSms: Boolean?, afterAudio: Boolean, que
 internal fun snapshotBatchBytes(capacity: Int, wantsLan: Boolean): Int =
     if (wantsLan) 12_000 else (capacity * 8).coerceIn(512, 1_440)
 
+// Test builds: how long a call waits for the link. Names only, never the caller.
+internal fun timedControl(type: String, state: String): String? = when {
+    type == "call" && state == "ringing" -> "ringing call"
+    type == "audio_start" -> "audio offer"
+    else -> null
+}
+
+internal inline fun offersSyncOverLan(wantsLan: Boolean, sharesSms: Boolean, audioActive: Boolean, hasWifi: () -> Boolean) =
+    wantsLan && sharesSms && !audioActive && hasWifi()
+
 internal fun initialLinkMtu(negotiated: Int?, saved: Int?, carried: Boolean) =
     negotiated ?: saved?.takeIf { carried } ?: 23
 
@@ -206,7 +216,8 @@ internal class Peripheral(
 
     private data class PendingAudio(val packet: ByteArray, val expires: Long, val readyAt: Long)
     private data class ControlFrame(val bytes: ByteArray, val isSms: Boolean = false,
-                                    val pongId: String? = null, val stillNeeded: (() -> Boolean)? = null)
+                                    val pongId: String? = null, val stillNeeded: (() -> Boolean)? = null,
+                                    val timed: Pair<String, Long>? = null)
     private class Peer(val device: BluetoothDevice, var mtu: Int) {
         val input = Wire.Reader()
         lateinit var setupDeadline: Runnable
@@ -251,6 +262,7 @@ internal class Peripheral(
         var queuedBytes = 0
         var output: ByteArray? = null
         var outputPongId: String? = null
+        var outputTimed: Pair<String, Long>? = null
         var outputIsSms = false
         var outputIsSnapshot = false
         var submittedAt = 0L
@@ -508,6 +520,10 @@ internal class Peripheral(
                     if (connection.offset == connection.output?.size) {
                         connection.output = null
                         connection.outputPongId = null
+                        connection.outputTimed?.let { (name, queuedAt) ->
+                            trace("Receiver got the $name ${SystemClock.elapsedRealtime() - queuedAt}ms after it was queued")
+                        }
+                        connection.outputTimed = null
                     }
                     val gap = if (connection.outputIsSnapshot && connection.output != null)
                         firmware.bulkIndicationDelayMs(connection.offset, connection.capacity, audioActive) else 0L
@@ -969,7 +985,8 @@ internal class Peripheral(
         val encoded = messages.map { message ->
             val type = message.optString("type")
             ControlFrame(message.toString().toByteArray(), type == "sms",
-                message.optString("id").takeIf { type == "pong" }, stillNeeded)
+                message.optString("id").takeIf { type == "pong" }, stillNeeded,
+                timedControl(type, message.optString("state"))?.let { it to SystemClock.elapsedRealtime() })
         }
         val connection = readyPeer(id)
         if (connection == null) return false
@@ -979,7 +996,7 @@ internal class Peripheral(
             return false
         }
         val queue = if (highPriority) connection.urgent else connection.normal
-        if (!highPriority) trace("Queueing sync: ${encoded.size} frames, $bytes bytes")
+        if (!highPriority) trace("Queueing sync: ${encoded.size} frames, $bytes bytes, largest=${encoded.maxOfOrNull { it.bytes.size } ?: 0}")
         if (stillNeeded != null && !highPriority) encoded.asReversed().forEach(queue::addFirst)
         else queue.addAll(encoded)
         connection.queuedBytes += bytes
@@ -1500,6 +1517,7 @@ internal class Peripheral(
                 connection.outputIsSnapshot = urgent == null && next.stillNeeded == null
                 connection.queuedBytes -= next.bytes.size
                 connection.outputPongId = next.pongId
+                connection.outputTimed = next.timed
                 connection.outputIsSms = next.isSms
                 connection.output = Wire.frame(checkNotNull(connection.session).seal(next.bytes))
                 connection.offset = 0

@@ -36,6 +36,14 @@ class CallPriorityTest {
         assertEquals(12_000, snapshotBatchBytes(20, true))
     }
 
+    @Test fun largeSyncFramesNeedAUsableWifiPath() {
+        assertTrue(offersSyncOverLan(wantsLan = true, sharesSms = true, audioActive = false) { true })
+        assertFalse(offersSyncOverLan(wantsLan = true, sharesSms = true, audioActive = false) { false })
+        assertFalse(offersSyncOverLan(wantsLan = true, sharesSms = true, audioActive = true) { true })
+        assertFalse(offersSyncOverLan(wantsLan = true, sharesSms = false, audioActive = false) { true })
+        assertFalse(offersSyncOverLan(wantsLan = false, sharesSms = true, audioActive = false) { error("not needed") })
+    }
+
     @Test fun largeSyncYieldsAndResumesWithoutLosingOrDuplicatingFrames() {
         val frames = (0..1002).toList()
         val sent = mutableListOf<Int>()

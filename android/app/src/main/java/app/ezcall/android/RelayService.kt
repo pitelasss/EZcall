@@ -264,6 +264,7 @@ internal class RelayService : Service() {
     private var wifiFallbackCall: String? = null
     private var bluetoothDroppedCall: String? = null
     private var ringbackFailedCall: String? = null
+    private var audioOpenedBeforeAnswer = false
     private var ringbackRetriedCall: String? = null
     // shortcut: forgotten when the Sender restarts, so its first call proves Wi-Fi again; persist it if that costs calls.
     private val wifiProvenReceivers = mutableSetOf<String>()
@@ -806,7 +807,8 @@ internal class RelayService : Service() {
                             "to=${if (alternate.normal) "normal" else "redirect"}")
                     }
                     sendAudioState(callId, retrying = true)
-                    scheduleAudioRetry(callId, if (alternate != null) AUDIO_ALTERNATE_ROUTE_RETRY_MS else restart ?: AUDIO_RETRY_MS)
+                    scheduleAudioRetry(callId, if (alternate != null) AUDIO_ALTERNATE_ROUTE_RETRY_MS else restart
+                        ?: if (audioOpenedBeforeAnswer) AUDIO_ANSWER_SETTLE_MS else AUDIO_RETRY_MS)
                     return@post
                 }
                 sendAudioState(callId, reason)
@@ -3305,6 +3307,7 @@ internal class RelayService : Service() {
         directLanAudio.invalidate()
         audioCall = id
         audioAttempt++
+        audioOpenedBeforeAnswer = call?.defersAudioUntilAnswer(id) == true
         audioRouteV2 = channel.supportsAudioRouteV2()
         audioReadiness = 0
         lastAudioReadiness = 0
@@ -4306,8 +4309,13 @@ internal class RelayService : Service() {
         val callHistory = wantCallHistory && readableCallHistory()
         Log.d("EzcallSms", "sender sync_requested sms=${sharing.first} incremental=${since != null}")
         snapshots[link] = snapshot
-        val batchBytes = snapshotBatchBytes(channel.snapshotCapacity(link.id), wantsLan)
-        worker.execute {
+        // Large frames belong on Wi-Fi only. On Bluetooth one of them holds back a ringing call for seconds.
+        val lanReady = offersSyncOverLan(wantsLan, sharing.first, channel.callAudioActive()) {
+            runCatching { LanAudio.wifiAddresses(this).isNotEmpty() }.getOrDefault(false)
+        }
+        val capacity = channel.snapshotCapacity(link.id)
+        fun read(useLan: Boolean): Unit = worker.execute {
+            val batchBytes = snapshotBatchBytes(capacity, useLan)
             val result = runCatching {
                 PhoneData(this, batchBytes).snapshot(id, since, contactsVersion, smsWorkflow, sharing, callHistory, callHistoryVersion,
                     callHistoryLimit, smsTombstones = link.supportsSmsTombstones, photos = photos, history = smsRowHistory)
@@ -4317,11 +4325,15 @@ internal class RelayService : Service() {
                 if (result == null) {
                     snapshots.remove(link)
                     sendSyncError(link, id)
-                } else if (!offerLanSnapshot(channel, link, snapshot, result, sharing, callHistory)) {
+                } else if (!useLan) {
                     sendSnapshot(channel, link, snapshot, result, sharing, callHistory)
+                } else if (!offerLanSnapshot(channel, link, snapshot, result, sharing, callHistory)) {
+                    // Nothing was sent yet. Read it again in frames that yield to calls.
+                    read(useLan = false)
                 }
             }
         }
+        read(lanReady)
     }
 
     private fun offerLanSnapshot(channel: Peripheral, link: ReceiverLink, snapshot: Snapshot,
@@ -4788,7 +4800,10 @@ internal class RelayService : Service() {
         if (update == previous) return
         call = update
         stopRecordingIfCallInactive()
-        if (state == "ringing" && previous?.state != "ringing") requestCallWake(update.id)
+        if (state == "ringing" && previous?.state != "ringing") {
+            Log.i("EzcallRelay", "Incoming cellular call; telling the receiver")
+            requestCallWake(update.id)
+        }
         if (update.id != handsetAudioCall || state == "ended") publishCall(update)
         if (state == "ringing") prepareCallWifi(update.id)
         else if (state == "ended" || owner.claim?.call != update.id) clearCallWifiPreparation(update.id)
