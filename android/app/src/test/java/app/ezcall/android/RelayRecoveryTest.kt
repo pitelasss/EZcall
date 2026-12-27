@@ -193,6 +193,20 @@ class RelayRecoveryTest {
         assertTrue(budget.reserve("next-call"))
     }
 
+    @Test fun ringingDefersAudioRetriesUntilTheAnswer() {
+        val ringing = RelayService.Call("call", "", 0, "active", fromReceiver = true, awaitingAnswer = true)
+        assertTrue(ringing.defersAudioUntilAnswer("call"))
+        assertFalse(ringing.defersAudioUntilAnswer("other"))
+        assertFalse(ringing.copy(awaitingAnswer = false).defersAudioUntilAnswer("call"))
+        assertFalse(ringing.copy(state = "ended").defersAudioUntilAnswer("call"))
+        val budget = RelayService.AudioRetryBudget(maxRetries = 2)
+        assertTrue(budget.reserve("call"))
+        assertTrue(budget.reserve("call"))
+        assertFalse(budget.reserve("call"))
+        budget.reset()
+        assertTrue(budget.reserve("call"))
+    }
+
     @Test fun stableDownlinkAllowsRecoveryAgainAndHandsetFallbackStopsAutomaticRetries() {
         val budget = RelayService.AudioRetryBudget(maxRetries = 1)
         assertTrue(budget.reserve("call"))

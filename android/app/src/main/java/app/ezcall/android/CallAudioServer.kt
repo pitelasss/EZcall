@@ -532,6 +532,7 @@ class CallAudioServer private constructor(private val token: ByteArray) {
             }.onFailure {
                 val message = if (it is HandsetIsolationException) AudioBridge.HANDSET_ISOLATION_FAILED
                 else "Android couldn't relay call audio to the receiving phone."
+                log("Call audio activation failed: ${it.javaClass.simpleName}: ${it.message}, cause=${causes(it)}")
                 mediaFailed(if (it is HandsetIsolationException) Stage.ISOLATION else stage, message, it)
             }
         }

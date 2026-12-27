@@ -383,6 +383,9 @@ internal class RelayService : Service() {
         fun canRetryAudio(failedId: String, relayedId: String?, handsetId: String?) =
             state == "active" && id == failedId && id == relayedId && id != handsetId
 
+        // Android can refuse call audio until the other person answers. That says nothing about the route.
+        fun defersAudioUntilAnswer(failedId: String) = awaitingAnswer && state == "active" && id == failedId
+
         fun contradictsLegacyIdle(subscription: Int, subscriptionState: () -> Int?) =
             state == "active" && sim == subscription && subscriptionState() == TelephonyManager.CALL_STATE_OFFHOOK
 
@@ -699,6 +702,14 @@ internal class RelayService : Service() {
                         sendAudioState(callId)
                         refreshNativeCalls()
                     }
+                    return@post
+                }
+                // Failures while the other phone rings must not use up the retries needed after the answer.
+                if ((failed || restart != null) && call?.defersAudioUntilAnswer(callId) == true &&
+                    canRetryAudio(callId) && manualMediaRetry != callId && cocRecovery?.call != callId) {
+                    Log.i("EzcallRelay", "Call audio is not ready before the answer; waiting for the answer")
+                    sendAudioState(callId, retrying = true)
+                    scheduleAudioRetry(callId, AUDIO_UNANSWERED_RETRY_MS)
                     return@post
                 }
                 // Some HALs publish TX well after MODE_IN_CALL. Retry the same mode once after answer.
@@ -4743,8 +4754,18 @@ internal class RelayService : Service() {
                     Log.i("EzcallRelay", "Cellular answer confirmed ${SystemClock.elapsedRealtime() - offhookAt}ms after OFFHOOK")
                 } else Log.w("EzcallRelay", "Precise cellular answer state unavailable")
                 sendCall("active", "", awaitingAnswer = false)
+                openAudioAfterRinging(id, answered)
             }
         }
+    }
+
+    private fun openAudioAfterRinging(id: String, answered: Boolean) {
+        // An attempt in progress keeps its own retries.
+        if (audioCall != null || !canRetryAudio(id)) return
+        if (answered) audioRetryBudget.reset()
+        else if (audioRetry?.callId != id) return
+        Log.i("EzcallRelay", "Opening call audio after ringing, answered=$answered")
+        scheduleAudioRetry(id, if (answered) AUDIO_ANSWER_SETTLE_MS else AUDIO_RETRY_MS)
     }
 
     private fun stopOutgoingAnswerMonitor() {
@@ -5402,6 +5423,10 @@ internal class RelayService : Service() {
         private const val WIFI_VERIFY_TIMEOUT_MS = 3_000L
         private const val AUDIO_ROUTE_TIMEOUT_MS = 8_000L
         private const val AUDIO_RETRY_MS = 3_000L
+        // Only a safety net while ringing: the answer opens the audio by itself.
+        private const val AUDIO_UNANSWERED_RETRY_MS = 10_000L
+        // Android moves the call streams when the other person answers.
+        private const val AUDIO_ANSWER_SETTLE_MS = 500L
         private const val COC_RECOVERY_TIMEOUT_MS = 8_000L
         private const val GATT_ACK_MS = 1_500L
         private const val AUDIO_ALTERNATE_ROUTE_RETRY_MS = 250L
