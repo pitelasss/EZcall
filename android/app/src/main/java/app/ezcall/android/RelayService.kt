@@ -709,6 +709,15 @@ internal class RelayService : Service() {
                     scheduleAudioRetry(callId, 1_000)
                     return@post
                 }
+                // Telecom can still be settling an outgoing call. Retry once; the retry must isolate the handset too.
+                if (failed && reason == AudioBridge.HANDSET_ISOLATION_FAILED && canRetryAudio(callId) &&
+                    audioRetryBudget.retryLateTx(callId)) {
+                    Log.i("EzcallRelay", "Retrying call audio after handset isolation failed")
+                    pinnedMedia = null
+                    sendAudioState(callId, retrying = true)
+                    scheduleAudioRetry(callId, 1_000)
+                    return@post
+                }
                 if (reason == AudioBridge.HANDSET_ISOLATION_FAILED ||
                     (failed && reason == AudioBridge.TELEPHONY_AUDIO_UNAVAILABLE)) {
                     cocRecovery = null

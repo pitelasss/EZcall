@@ -322,6 +322,7 @@ class CallAudioServer private constructor(private val token: ByteArray) {
 
         fun open() {
             var interceptionChecked = false
+            var waitedForTelecom = false
             if (sim != SimPath.SYSTEM && (!requireIsolation || !isolateHandset || !portAuthorization ||
                     micTrial || !sim.allowed(!allowRedirect, method))) {
                 openError = "permission_denied"
@@ -337,7 +338,14 @@ class CallAudioServer private constructor(private val token: ByteArray) {
             while (true) {
                 val mode = audio?.mode
                 val inCall = mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_CALL_REDIRECT
-                if (inCall) {
+                // The modem broadcasts OFFHOOK for an outgoing call before Telecom leaves IDLE. Isolating the
+                // handset in that gap fails as if the call had ended, so wait for Telecom until the deadline.
+                val settling = inCall && requireIsolation && record == null && !handset.holdingSilence &&
+                    handset.callIdle() && SystemClock.elapsedRealtime() < deadline
+                if (settling) {
+                    if (!waitedForTelecom) log("Waiting for Telecom to report the cellular call")
+                    waitedForTelecom = true
+                } else if (inCall) {
                     // TX can appear later than MODE_IN_CALL. Don't mute a handset with no available route.
                     if (!interceptionChecked) interceptionChecked = checkInterception()
                     if (interceptionChecked && record == null) {
@@ -366,7 +374,7 @@ class CallAudioServer private constructor(private val token: ByteArray) {
                 val remaining = deadline - SystemClock.elapsedRealtime()
                 if (remaining <= 0) return
                 // Poll mode quickly, but give a HAL that refused the streams time before reopening them.
-                Thread.sleep(minOf(remaining, if (inCall) CALL_AUDIO_RETRY_MS else AUDIO_READY_POLL_MS))
+                Thread.sleep(minOf(remaining, if (inCall && !settling) CALL_AUDIO_RETRY_MS else AUDIO_READY_POLL_MS))
             }
         }
 
@@ -1406,6 +1414,12 @@ class CallAudioServer private constructor(private val token: ByteArray) {
         private var restoreAttempts = 0
         private var retryIsolationAt = 0L
         val holdingSilence get() = idleCheck != null
+
+        @Suppress("DEPRECATION")
+        fun callIdle() = runCatching {
+            AudioProcessContext.context.getSystemService(TelephonyManager::class.java).callState ==
+                TelephonyManager.CALL_STATE_IDLE
+        }.getOrDefault(false)
 
         @Suppress("DEPRECATION") // The helper observes carrier call state independently of Wi-Fi routing.
         fun keepSilentUntilIdle(allowMinimum: Boolean = false) = runCatching {
