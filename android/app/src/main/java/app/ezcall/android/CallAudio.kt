@@ -108,7 +108,7 @@ internal class CallAudio(private val context: Context, private val events: Event
 
     private class Stream(val callId: String, val attempt: Int, val downlink: DownlinkPackets, val lanPcm: Boolean,
                          val directOpus: Boolean, val preparedWifiReady: () -> Boolean, val liveGatt: Boolean,
-                         val recordable: Boolean) {
+                         val recordable: Boolean, val tones: CallTones? = null) {
         val key = ByteArray(32).also(SecureRandom()::nextBytes)
         val seal = Wire.AudioSeal(key, Wire.AudioSeal.ANDROID_TO_IPHONE, Wire.AudioSeal.IPHONE_TO_ANDROID)
         val recordingHalves = CallRecordingPcm.RecordingHalvesGate()
@@ -130,7 +130,7 @@ internal class CallAudio(private val context: Context, private val events: Event
         @Volatile var readiness = 0
         @Volatile var activeReadiness = 0
         @Volatile var lastDecodedAt = 0L
-        var open = true
+        @Volatile var open = true
     }
 
     fun connect(launch: Boolean) = post { ensureLink(launch) }
@@ -152,7 +152,7 @@ internal class CallAudio(private val context: Context, private val events: Event
               digital: Boolean = false, guidedCall: GuidedCall? = null,
               isolateHandset: Boolean = false, directOpus: Boolean = false,
               method: HandsetMethod = HandsetMethod.DEFAULT, sim: SimPath = SimPath.SYSTEM,
-              preparedWifiReady: () -> Boolean = { false }) = post {
+              tones: CallTones? = null, preparedWifiReady: () -> Boolean = { false }) = post {
         endStream(null)
         val current = ensureLink(launch = true)
         if (current == null) {
@@ -170,12 +170,17 @@ internal class CallAudio(private val context: Context, private val events: Event
         stream = Stream(callId, attempt, DownlinkPackets(payloadLimit, supportsPairs, media), fastCapture,
             directOpus, preparedWifiReady,
             // The two calibration handlers rewrite PCM or play prompts and must never reach a recording.
-            recordable = !calibration && guidedCall == null && !digital && !acoustic,
+            recordable = !calibration && guidedCall == null && !digital && !acoustic && tones == null, tones = tones,
             // A reduced handset level or OEM SIM path was verified only on the calibrated transport.
             liveGatt = media == CallMedia.COC && !calibration && !method.reduced && sim == SimPath.SYSTEM).also {
                 it.guidedCall = guidedCall
                 it.numberBank = bank
             }
+        if (tones != null) {
+            // The helper has nothing to open yet. The tones use the same encrypted path to the Receiver.
+            stream?.let { started(it, byteArrayOf((AudioBridge.DOWNLINK or AudioBridge.UPLINK).toByte())) }
+            return@post
+        }
         try {
             val mode = if (normal) AudioBridge.MODE_IN_CALL else AudioBridge.MODE_REDIRECT
             val payload = AudioBridge.CallStart(mode, fastCapture, isolateHandset, micTrial, method, sim).encode()
@@ -276,9 +281,44 @@ internal class CallAudio(private val context: Context, private val events: Event
             audio.decodedUplink.clear()
             audio.recordingHalves.clear()
         }
+        if (audio?.tones != null && !silenceHandset) {
+            if (readiness > 0) startTones(audio, audio.tones, readiness)
+            return@post
+        }
         try {
             val payload = if (silenceHandset) byteArrayOf(AudioBridge.SILENCE_HANDSET_ON_PAUSE) else ByteArray(0)
             AudioBridge.write(current.output, AudioBridge.RECEIVER_READY, AudioBridge.tagged(readiness, payload))
+        } catch (_: IOException) {
+            drop(current)
+        }
+    }
+
+    private fun startTones(audio: Stream, tones: CallTones, readiness: Int) {
+        synchronized(audio) {
+            if (!audio.open) return
+            audio.activeReadiness = readiness
+        }
+        events.onRouteActive(audio.attempt, readiness, AudioBridge.MODE_IN_CALL)
+        thread(name = "ezcall-call-tones", isDaemon = true) {
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+            var next = SystemClock.elapsedRealtime()
+            while (stream === audio && audio.open && audio.activeReadiness == readiness) {
+                encode(audio, readiness, tones.frame())
+                next += AudioBridge.FRAME_MS
+                val wait = next - SystemClock.elapsedRealtime()
+                if (wait > 0) Thread.sleep(wait)
+                // Never send a burst of old frames after a stall.
+                else if (wait < -AudioBridge.LIVE_QUEUE_MS) next = SystemClock.elapsedRealtime()
+            }
+        }
+    }
+
+    /** Keeps the call off this phone's earpiece and microphone until it ends, before the call audio opens. */
+    fun silenceHandset() = post {
+        val current = link ?: return@post
+        try {
+            AudioBridge.write(current.output, AudioBridge.RECEIVER_READY,
+                AudioBridge.tagged(0, byteArrayOf(AudioBridge.SILENCE_HANDSET_ON_PAUSE)))
         } catch (_: IOException) {
             drop(current)
         }
@@ -307,7 +347,7 @@ internal class CallAudio(private val context: Context, private val events: Event
             current.uplink.record(number)
             // Never mix or replay Receiver speech captured during a prompt, retry or closing clip.
             val mic = current.number?.microphone
-            if ((current.number == null && current.playing == null) || mic?.transmitting(receivedAt) == true)
+            if (current.tones == null && (current.number == null && current.playing == null) || mic?.transmitting(receivedAt) == true)
                 decoding.execute { decode(current, readiness, payload, receivedAt, number, raw, mic) }
         }
         return true
@@ -836,7 +876,20 @@ internal class CallAudio(private val context: Context, private val events: Event
             }
         }
 
-        fun awaitCellularAnswer(context: Context): Boolean {
+        /** Asks why the watched call ended. Blocks briefly while the component reads the call records. */
+        fun cellularEnd(context: Context): CellularCallEnd {
+            val current = open(context) ?: return CellularCallEnd.UNKNOWN
+            return current.socket.use { socket ->
+                runCatching {
+                    socket.soTimeout = 3_000
+                    AudioBridge.write(current.output, AudioBridge.CALL_END, byteArrayOf(AudioBridge.CALL_END_READ))
+                    val (type, payload) = AudioBridge.read(current.input)
+                    CellularCallEnd.of(payload.singleOrNull()?.toInt()?.takeIf { type == AudioBridge.CALL_END })
+                }.getOrDefault(CellularCallEnd.UNKNOWN)
+            }
+        }
+
+        fun awaitCellularAnswer(context: Context, onRinging: () -> Unit = {}): Boolean {
             try {
                 var opened: Link? = null
                 repeat(8) {
@@ -847,8 +900,12 @@ internal class CallAudio(private val context: Context, private val events: Event
                 }
                 val current = opened ?: return false
                 return current.socket.use { socket ->
+                    socket.soTimeout = 3_000
+                    AudioBridge.write(current.output, AudioBridge.CALL_END)
+                    if (AudioBridge.read(current.input).first != AudioBridge.CALL_END) return@use false
                     socket.soTimeout = 2_000
                     var unavailableReads = 0
+                    var ringing = false
                     while (!Thread.currentThread().isInterrupted) {
                         AudioBridge.write(current.output, AudioBridge.CALL_PROGRESS)
                         val (type, payload) = AudioBridge.read(current.input)
@@ -856,6 +913,11 @@ internal class CallAudio(private val context: Context, private val events: Event
                         when (payload.singleOrNull()?.toInt()) {
                             CellularCallProgress.ANSWERED.wire -> return@use true
                             CellularCallProgress.WAITING.wire -> unavailableReads = 0
+                            CellularCallProgress.RINGING.wire -> {
+                                unavailableReads = 0
+                                if (!ringing) onRinging()
+                                ringing = true
+                            }
                             else -> if (++unavailableReads == 4) return@use false
                         }
                         Thread.sleep(250)

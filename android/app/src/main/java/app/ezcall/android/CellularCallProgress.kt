@@ -3,7 +3,7 @@ package app.ezcall.android
 import java.util.concurrent.TimeUnit
 
 internal enum class CellularCallProgress(val wire: Int) {
-    WAITING(0), ANSWERED(1), UNAVAILABLE(2);
+    WAITING(0), ANSWERED(1), UNAVAILABLE(2), RINGING(3);
 
     companion object {
         private const val ACTIVE = 1
@@ -28,6 +28,7 @@ internal enum class CellularCallProgress(val wire: Int) {
             return when {
                 states.isEmpty() -> UNAVAILABLE
                 states.count { it == ACTIVE } == 1 && states.none { it == DIALING || it == ALERTING } -> ANSWERED
+                ALERTING in states -> RINGING
                 else -> WAITING
             }
         }

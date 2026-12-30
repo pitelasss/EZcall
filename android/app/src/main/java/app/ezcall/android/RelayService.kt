@@ -364,6 +364,9 @@ internal class RelayService : Service() {
     private var canceledNativeDial: CanceledDial? = null
     private var ambiguousLegacyCall: String? = null
     private var endingLegacyCall: LegacyEnd? = null
+    private var callTones: CallTones? = null
+    private var playingTones = false
+    private var endTone: EndTone? = null
     private val endReceipts = mutableListOf<LegacyEnd>()
     private var outgoingAnswerMonitor: Thread? = null
 
@@ -408,6 +411,8 @@ internal class RelayService : Service() {
             .put("date", date).put("state", if (callProgress && awaitingAnswer && state == "active") "dialing" else state)
             .put("sim", sim).put("direction", direction)
     }
+
+    private class EndTone(val callId: String, val finish: Runnable)
 
     internal data class Dial(val id: String, val address: String, val deadline: Long, val sim: Int? = null) {
         fun canCancel(request: String, active: Call?, now: Long) = id == request && active == null && now < deadline
@@ -455,7 +460,8 @@ internal class RelayService : Service() {
                     if (stopped || attempt != audioAttempt || relayedCall != callId ||
                         !receiverHasAudio(callId) || recoveringCall != null || stoppingAudio) return@post
                     releaseCallSetupWakeLock()
-                    Log.i("EzcallRelay", "Cellular audio streams opened; offering ${if (pairedDownlink) 40 else 20}ms downlink" +
+                    if (playingTones) Log.i("EzcallRelay", "Call tones ready; offering them before the answer")
+                    else Log.i("EzcallRelay", "Cellular audio streams opened; offering ${if (pairedDownlink) 40 else 20}ms downlink" +
                         " codec=${if (directOpus) "libopus" else "system"}")
                     closeLanAudio()
                     var media = pinnedMedia?.takeIf { it.first == callId }?.second ?: return@post
@@ -562,7 +568,7 @@ internal class RelayService : Service() {
                     return@post
                 }
                 audioCommitted = true
-                if (!calibration.running && relayedCall == id && call?.id == id && call?.state == "active") {
+                if (!playingTones && !calibration.running && relayedCall == id && call?.id == id && call?.state == "active") {
                     RelayState.setRecordingAvailable(id)
                 }
                 // A sender records a single selected ICE route per active non-calibration call.
@@ -585,10 +591,11 @@ internal class RelayService : Service() {
                 activeAudioRoute = route
                 recordCalibration("active")
                 val plan = routePlan
-                learningRoute = if (plan?.canRemember == true && plan.normal == (mode == AudioBridge.MODE_IN_CALL))
+                // Tones say nothing about the SIM route or the receiver's microphone.
+                learningRoute = if (!playingTones && plan?.canRemember == true && plan.normal == (mode == AudioBridge.MODE_IN_CALL))
                     RouteStability(AUDIO_ROUTE_STABLE_MS) else null
                 automaticUplinkConfirmed = false
-                liveHealth = if (audioRouteV2 && !(calibration.running && calibration.callId == id) && completingCalibration != id)
+                liveHealth = if (!playingTones && audioRouteV2 && !(calibration.running && calibration.callId == id) && completingCalibration != id)
                     LiveCallHealth(attempt, readiness, SystemClock.elapsedRealtime()) else null
                 clearAudioDeadline()
                 if (recoveredGatt != null && pinnedMedia == (id to CallMedia.GATT)) verifyGattLater(recoveredGatt)
@@ -647,6 +654,8 @@ internal class RelayService : Service() {
                 else ConnectionJournal.record(this@RelayService, ConnectionJournal.Code.AUDIO_ENDED, "route=$route, attempt=$attempt")
                 stoppingAudio = false
                 restartAudioAfterStop = null
+                val stoppedTones = playingTones
+                playingTones = false
                 releaseCallSetupWakeLock()
                 clearAudioDeadline()
                 directLanAudio.invalidate()
@@ -705,12 +714,18 @@ internal class RelayService : Service() {
                     }
                     return@post
                 }
+                // The answer replaced the tones. That is no failed attempt, so it uses no retry.
+                if (stoppedTones && restart != null && call?.defersAudioUntilAnswer(callId) == false && canRetryAudio(callId)) {
+                    sendAudioState(callId, retrying = true)
+                    scheduleAudioRetry(callId, restart)
+                    return@post
+                }
                 // Failures while the other phone rings must not use up the retries needed after the answer.
                 if ((failed || restart != null) && call?.defersAudioUntilAnswer(callId) == true &&
                     canRetryAudio(callId) && manualMediaRetry != callId && cocRecovery?.call != callId) {
                     Log.i("EzcallRelay", "Call audio is not ready before the answer; waiting for the answer")
                     sendAudioState(callId, retrying = true)
-                    scheduleAudioRetry(callId, AUDIO_UNANSWERED_RETRY_MS)
+                    scheduleAudioRetry(callId, if (stoppedTones) AUDIO_RETRY_MS else AUDIO_UNANSWERED_RETRY_MS)
                     return@post
                 }
                 // Some HALs publish TX well after MODE_IN_CALL. Retry the same mode once after answer.
@@ -2809,6 +2824,11 @@ internal class RelayService : Service() {
 
     @Suppress("DEPRECATION")
     private fun endLegacyCall(id: String, receiver: String) {
+        endTone?.takeIf { it.callId == id && owner.owns(id, receiver) }?.let {
+            // The cellular call is over and only its tone still plays.
+            it.finish.run()
+            return
+        }
         if (endingLegacyCall?.callId == id || sendEndReceipt(receiver, id)) return
         val current = call
         val canManage = owner.owns(id, receiver) || (current?.state == "ringing" && owner.claim == null)
@@ -3313,6 +3333,9 @@ internal class RelayService : Service() {
         lastAudioReadiness = 0
         audioCommitted = false
         audioPublished = false
+        // Many phones expose no call audio until the answer, not even the ringing. Play it from here instead.
+        val tones = callTones?.takeIf { !testing && !usingNativeCalls && it.callId == id && audioOpenedBeforeAnswer }
+        playingTones = tones != null
         val plan = routePlan?.takeIf { it.callId == id } ?:
             (fixed?.takeIf { testing }?.let { CallAudioRoute(id, it.normal, canSwitch = false, canRemember = false) } ?:
                 CallAudioRoute.initial(id, normalOnly,
@@ -3325,7 +3348,8 @@ internal class RelayService : Service() {
                 RelayState.lastAudioSetup = null
             }
         val actualTransport = ConnectionJournal.audioTransport(media, channel.internetAudio())
-        Log.i("EzcallRelay", "Opening ${if (plan.normal) "Normal" else "Redirect"} SIM audio over $actualTransport")
+        if (tones != null) Log.i("EzcallRelay", "Opening call tones over $actualTransport")
+        else Log.i("EzcallRelay", "Opening ${if (plan.normal) "Normal" else "Redirect"} SIM audio over $actualTransport")
         clearAudioPathEvidence()
         activeAudioRoute = null
         val selection = when {
@@ -3367,12 +3391,12 @@ internal class RelayService : Service() {
         val isolate = isolationSupported || fixed != null && fixed.method != HandsetMethod.DEFAULT
         if (isolate) silentRecoveryCall = id
         audio.begin(id, audioAttempt, payloadLimit, media, supportsPairs = pairedDownlink,
-            normal = plan.normal, lanPcm = media == CallMedia.WIFI && !tryPreparedWifi && channel.supportsLanPcm(),
+            normal = plan.normal, lanPcm = tones == null && media == CallMedia.WIFI && !tryPreparedWifi && channel.supportsLanPcm(),
             calibration = testing, acoustic = testing && calibration.acoustic, digital = testing && calibration.digital,
             guidedCall = if (testing) calibration.guidedCall else null,
             micTrial = testing && calibration.micTrial && peer != null && calibration.waitingFor == peer.id,
             isolateHandset = isolate, method = method,
-            sim = activeSimPath,
+            sim = activeSimPath, tones = tones,
             directOpus = directOpus, preparedWifiReady = { preparation?.path?.ready() == true })
         startVisible(RelayState.current.connected)
     }
@@ -4642,6 +4666,8 @@ internal class RelayService : Service() {
 
     private fun handleCall(intent: Intent) {
         val sim = carrierCallSubscription(intent) ?: return
+        // Another call must never wait for the tone of a finished one.
+        if (intent.getStringExtra(TelephonyManager.EXTRA_STATE) != TelephonyManager.EXTRA_STATE_IDLE) endTone?.finish?.run()
         if (usingNativeCalls || nativeCalls.enabled()) {
             refreshNativeCalls()
             if (usingNativeCalls) return
@@ -4708,16 +4734,60 @@ internal class RelayService : Service() {
                     // Allow the subscription state to catch up without closing the existing relay.
                     handler.postDelayed({
                         if (!stopped && !usingNativeCalls && Feature.CALLS.active(this) && call?.id == current.id &&
-                            subscriptionCallState(sim) == TelephonyManager.CALL_STATE_IDLE) finishLegacyCall(number)
+                            subscriptionCallState(sim) == TelephonyManager.CALL_STATE_IDLE && !playEndTone(number))
+                            finishLegacyCall(number)
                     }, LEGACY_IDLE_RECHECK_MS)
-                } else {
+                } else if (!playEndTone(number)) {
                     finishLegacyCall(number)
                 }
             }
         }
     }
 
+    /**
+     * Keeps an unanswered call on the Receiver for a moment, so its tone and notice can tell why the call ended.
+     * Returns false when the call must finish now.
+     */
+    private fun playEndTone(number: String): Boolean {
+        val current = call ?: return false
+        if (endTone?.callId == current.id) return true
+        val tones = callTones?.takeIf { it.callId == current.id } ?: return false
+        if (!playingTones || !audioCommitted || stoppingAudio || audioCall != current.id || recoveringCall != null ||
+            !current.defersAudioUntilAnswer(current.id) || endingLegacyCall?.callId == current.id) return false
+        stopOutgoingAnswerMonitor()
+        tones.play(CallTones.Tone.SILENCE)
+        lateinit var pending: EndTone
+        pending = EndTone(current.id, Runnable {
+            if (endTone !== pending) return@Runnable
+            endTone = null
+            handler.removeCallbacks(pending.finish)
+            if (!stopped && !usingNativeCalls && call?.id == pending.callId) finishLegacyCall(number)
+        })
+        endTone = pending
+        handler.postDelayed(pending.finish, END_REASON_TIMEOUT_MS)
+        kotlin.concurrent.thread(name = "ezcall-call-end", isDaemon = true) {
+            val reason = CallAudio.Setup.cellularEnd(this)
+            handler.post {
+                if (endTone !== pending) return@post
+                Log.i("EzcallRelay", "Unanswered call ended: $reason")
+                val tone = reason.tone
+                if (tone == null) {
+                    pending.finish.run()
+                    return@post
+                }
+                tones.play(tone)
+                reason.message?.let { sendCallError(pending.callId, it) }
+                handler.removeCallbacks(pending.finish)
+                handler.postDelayed(pending.finish, END_TONE_MS)
+            }
+        }
+        return true
+    }
+
     private fun finishLegacyCall(number: String) {
+        endTone?.let { handler.removeCallbacks(it.finish) }
+        endTone = null
+        callTones = null
         ambiguousLegacyCall = null
         val current = call
         val requestReceiver = endingLegacyCall?.takeIf { it.callId == current?.id }?.receiver
@@ -4755,9 +4825,10 @@ internal class RelayService : Service() {
 
     private fun monitorOutgoingAnswer(id: String) {
         stopOutgoingAnswerMonitor()
+        callTones = CallTones(id)
         val offhookAt = SystemClock.elapsedRealtime()
         outgoingAnswerMonitor = kotlin.concurrent.thread(name = "ezcall-cellular-answer", isDaemon = true) {
-            val answered = CallAudio.Setup.awaitCellularAnswer(this)
+            val answered = CallAudio.Setup.awaitCellularAnswer(this) { handler.post { otherPhoneRinging(id) } }
             if (Thread.currentThread().isInterrupted) return@thread
             handler.post {
                 if (stopped || call?.id != id || call?.awaitingAnswer != true) return@post
@@ -4771,7 +4842,22 @@ internal class RelayService : Service() {
         }
     }
 
+    private fun otherPhoneRinging(id: String) {
+        val tones = callTones?.takeIf { it.callId == id } ?: return
+        if (stopped || endTone != null || call?.defersAudioUntilAnswer(id) != true) return
+        if (!tones.play(CallTones.Tone.RINGING)) return
+        Log.i("EzcallRelay", "The other phone is ringing")
+        // Telecom reports the call by now, so the handset can go silent before the answer opens its audio.
+        if (receiverHasAudio(id) && supportsHandsetAudioIsolation()) callAudio?.silenceHandset()
+    }
+
     private fun openAudioAfterRinging(id: String, answered: Boolean) {
+        if (playingTones && audioCall == id && !stoppingAudio && canRetryAudio(id)) {
+            Log.i("EzcallRelay", "Replacing the call tones with call audio, answered=$answered")
+            audioRetryBudget.reset()
+            stopAudio(restart = true, retryDelayMs = AUDIO_ANSWER_SETTLE_MS)
+            return
+        }
         // An attempt in progress keeps its own retries.
         if (audioCall != null || !canRetryAudio(id)) return
         if (answered) audioRetryBudget.reset()
@@ -5442,6 +5528,8 @@ internal class RelayService : Service() {
         private const val AUDIO_UNANSWERED_RETRY_MS = 10_000L
         // Android moves the call streams when the other person answers.
         private const val AUDIO_ANSWER_SETTLE_MS = 500L
+        private const val END_REASON_TIMEOUT_MS = 2_000L
+        private const val END_TONE_MS = 3_000L
         private const val COC_RECOVERY_TIMEOUT_MS = 8_000L
         private const val GATT_ACK_MS = 1_500L
         private const val AUDIO_ALTERNATE_ROUTE_RETRY_MS = 250L

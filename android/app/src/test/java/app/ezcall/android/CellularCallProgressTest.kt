@@ -6,8 +6,8 @@ import org.junit.Test
 class CellularCallProgressTest {
     @Test fun distinguishesRingbackFromAnswer() {
         assertEquals(CellularCallProgress.WAITING, parse(3, 0))
-        assertEquals(CellularCallProgress.WAITING, parse(4, 0))
-        assertEquals(CellularCallProgress.WAITING, parse(4, 1))
+        assertEquals(CellularCallProgress.RINGING, parse(4, 0))
+        assertEquals(CellularCallProgress.RINGING, parse(4, 1))
         assertEquals(CellularCallProgress.ANSWERED, parse(1, 0))
         assertEquals(CellularCallProgress.ANSWERED, parse(-1, 1))
         assertEquals(CellularCallProgress.WAITING, parse(0, 0))

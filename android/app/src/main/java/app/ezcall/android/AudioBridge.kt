@@ -14,7 +14,7 @@ import kotlin.math.sin
 // Loopback protocol between the relay and the call audio component that runs as the shell user.
 // Both sides prove the shared token before any audio flows. Messages are type, 16-bit length, payload.
 internal object AudioBridge {
-    val VERSION = if (HanoferAudio.matchesDevice()) 70 else 64
+    val VERSION = if (HanoferAudio.matchesDevice()) 71 else 65
     const val HANDSET_ISOLATION_FAILED = "Android couldn't keep audio off the sending phone."
     const val TELEPHONY_AUDIO_UNAVAILABLE = "Android doesn't expose the call audio route on this phone."
     const val SAMPLE_RATE = Opus.SAMPLE_RATE
@@ -53,6 +53,9 @@ internal object AudioBridge {
     const val CALL_PROGRESS = 0x53
     const val RADIO = 0x54
     const val END_FOREGROUND = 0x55
+    // An empty payload starts watching a call. CALL_END_READ asks why that call ended.
+    const val CALL_END = 0x56
+    const val CALL_END_READ: Byte = 1
 
     fun validEndRequest(expected: Int, actual: Int, ageMs: Long) =
         expected in 1..2 && expected == actual && ageMs in 0L..750L

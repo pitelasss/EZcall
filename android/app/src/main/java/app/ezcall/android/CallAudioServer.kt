@@ -141,6 +141,15 @@ class CallAudioServer private constructor(private val token: ByteArray) {
                         val progress = CellularCallProgress.read()
                         AudioBridge.write(output, AudioBridge.CALL_PROGRESS, byteArrayOf(progress.wire.toByte()))
                     }
+                    AudioBridge.CALL_END -> {
+                        val read = payload.singleOrNull() == AudioBridge.CALL_END_READ
+                        require(payload.isEmpty() || read)
+                        val records = CellularCallEnd.read()
+                        val end = if (read) callRecords?.let(records::endedSince) ?: CellularCallEnd.UNKNOWN
+                            else CellularCallEnd.UNKNOWN.also { callRecords = records }
+                        if (read) log("Unanswered call ended: $end, telecom records=${records.telecom.size}, registry=${records.registry.size}")
+                        AudioBridge.write(output, AudioBridge.CALL_END, byteArrayOf(end.wire.toByte()))
+                    }
                     AudioBridge.NETWORK -> {
                         val result = runCatching { SenderNetworkControl.respond(AudioProcessContext.context, payload, ::log) }
                         AudioBridge.write(output, AudioBridge.NETWORK, result.getOrElse { "{}".toByteArray() })
@@ -179,6 +188,7 @@ class CallAudioServer private constructor(private val token: ByteArray) {
     }
 
     private var modemWatch: ScheduledFuture<*>? = null
+    @Volatile private var callRecords: CellularCallEnd.Records? = null
 
     private fun isolateHanofer() {
         val modem = hanofer ?: return
