@@ -1,0 +1,7 @@
+{
+  "name": "Test APK",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "remoteUser": "root",
+  "hostRequirements": { "cpus": 2, "memory": "8gb" },
+  "postCreateCommand": "bash .devcontainer/build-test-apk.sh"
+}
