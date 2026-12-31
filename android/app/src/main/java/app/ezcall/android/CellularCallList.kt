@@ -51,6 +51,21 @@ internal object CellularCallList {
         return calls.entries.singleOrNull { it.value == ACTIVE }?.key
     }
 
+    /**
+     * Phone reports a second ring before Telecom lists that call, so one early read misses it.
+     * Reads again until both calls show up.
+     */
+    fun awaitActiveBehindRing(attempts: Int, read: () -> Map<String, String>?, pause: () -> Unit): String? {
+        for (attempt in 0 until attempts) {
+            if (attempt > 0) pause()
+            activeBehindRing(read())?.let { return it }
+        }
+        return null
+    }
+
+    /** Call states without IDs, for the log. */
+    fun describe(calls: Map<String, String>?) = calls?.values?.joinToString("+")?.ifEmpty { "none" } ?: "unreadable"
+
     /** True when the other call is gone and the original one was never put on hold or replaced. */
     fun onlyOriginal(calls: Map<String, String>?, original: String?) =
         original != null && calls?.size == 1 && calls[original] == ACTIVE

@@ -4842,7 +4842,12 @@ internal class RelayService : Service() {
     private fun watchSecondRing(id: String) {
         Log.i("EzcallRelay", "Another call is ringing during this call")
         val original = java.util.concurrent.FutureTask<String?> {
-            CellularCallList.activeBehindRing(CallAudio.Setup.cellularCalls(this))
+            var seen: Map<String, String>? = null
+            CellularCallList.awaitActiveBehindRing(SECOND_RING_READS, {
+                CallAudio.Setup.cellularCalls(this).also { seen = it }
+            }) { Thread.sleep(SECOND_RING_CHECK_MS) }.also {
+                Log.i("EzcallRelay", "Original call behind the ring found=${it != null}, calls=${CellularCallList.describe(seen)}")
+            }
         }
         secondRing = SecondRing(id, original)
         kotlin.concurrent.thread(name = "ezcall-second-ring", isDaemon = true) { original.run() }
@@ -4860,7 +4865,9 @@ internal class RelayService : Service() {
             for (check in 0 until SECOND_RING_CHECKS) {
                 if (original == null) break
                 if (check > 0) Thread.sleep(SECOND_RING_CHECK_MS)
-                same = CellularCallList.onlyOriginal(CallAudio.Setup.cellularCalls(this), original)
+                val calls = CallAudio.Setup.cellularCalls(this)
+                same = CellularCallList.onlyOriginal(calls, original)
+                if (!same) Log.i("EzcallRelay", "Calls after the ring: ${CellularCallList.describe(calls)}")
                 if (same) break
             }
             handler.post {
@@ -5580,6 +5587,7 @@ internal class RelayService : Service() {
         private const val LEGACY_END_RECEIPT_MS = 30_000L
         private const val LEGACY_IDLE_RECHECK_MS = 300L
         private const val SECOND_RING_CHECKS = 4
+        private const val SECOND_RING_READS = 8
         private const val SECOND_RING_CHECK_MS = 400L
         private const val OUTAGE_GRACE_MS = 20_000L
         private const val AUDIO_SETUP_TIMEOUT_MS = 30_000L

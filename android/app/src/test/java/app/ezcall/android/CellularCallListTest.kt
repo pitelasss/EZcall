@@ -35,6 +35,23 @@ class CellularCallListTest {
         assertNull(CellularCallList.activeBehindRing(null))
     }
 
+    @Test fun waitsUntilTelecomListsTheSecondCall() {
+        val both = mapOf("TC@25" to "ACTIVE", "TC@26" to "RINGING")
+        val reads = ArrayDeque(listOf(mapOf("TC@25" to "ACTIVE"), null, both))
+        var pauses = 0
+        assertEquals("TC@25", CellularCallList.awaitActiveBehindRing(8, { reads.removeFirst() }) { pauses++ })
+        assertEquals(2, pauses)
+        // One call alone never proves which one it is.
+        assertNull(CellularCallList.awaitActiveBehindRing(3, { mapOf("TC@25" to "ACTIVE") }) { pauses++ })
+        assertEquals(4, pauses)
+    }
+
+    @Test fun describesStatesWithoutIds() {
+        assertEquals("ACTIVE+RINGING", CellularCallList.describe(mapOf("TC@25" to "ACTIVE", "TC@26" to "RINGING")))
+        assertEquals("none", CellularCallList.describe(emptyMap()))
+        assertEquals("unreadable", CellularCallList.describe(null))
+    }
+
     @Test fun trustsOnlyTheOriginalCall() {
         assertTrue(CellularCallList.onlyOriginal(mapOf("TC@25" to "ACTIVE"), "TC@25"))
         // The second call was answered: first on hold, or replaced.
