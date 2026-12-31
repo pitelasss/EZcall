@@ -1,0 +1,60 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.5.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:buildHanoferGain UP-TO-DATE
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:generateDebugBuildConfig
+> Task :app:generateDebugResources
+> Task :app:compileDebugAidl
+> Task :app:packageDebugResources
+> Task :app:processDebugNavigationResources
+> Task :app:javaPreCompileDebug
+> Task :app:mapDebugSourceSetPaths
+> Task :app:checkDebugAarMetadata
+> Task :app:compileDebugNavigationResources
+> Task :app:parseDebugLocalResources
+> Task :app:createDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksDebug
+> Task :app:generateDebugRFile
+
+> Task :app:processDebugMainManifest
+/home/runner/work/EZcall/EZcall/android/app/src/main/AndroidManifest.xml:21:5-91 Warning:
+	uses-permission#android.permission.RECORD_AUDIO was tagged at AndroidManifest.xml:21 to remove other declarations but no other declaration present
+/home/runner/work/EZcall/EZcall/android/app/src/main/AndroidManifest.xml:23:5-100 Warning:
+	uses-permission#android.permission.READ_EXTERNAL_STORAGE was tagged at AndroidManifest.xml:23 to remove other declarations but no other declaration present
+/home/runner/work/EZcall/EZcall/android/app/src/main/AndroidManifest.xml:24:5-101 Warning:
+	uses-permission#android.permission.WRITE_EXTERNAL_STORAGE was tagged at AndroidManifest.xml:24 to remove other declarations but no other declaration present
+/home/runner/work/EZcall/EZcall/android/app/src/main/AndroidManifest.xml:25:5-108 Warning:
+	uses-permission#android.permission.FOREGROUND_SERVICE_MICROPHONE was tagged at AndroidManifest.xml:25 to remove other declarations but no other declaration present
+
+> Task :app:mergeDebugResources
+> Task :app:processDebugManifest
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :app:processDebugManifestForPackage
+> Task :app:javaPreCompileDebugUnitTest
+> Task :app:processDebugResources
+> Task :app:compileDebugKotlin
+w: file:///home/runner/work/EZcall/EZcall/android/app/src/main/java/app/ezcall/android/CallAudioServer.kt:1783:20 'static fun prepareMainLooper(): Unit' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/EZcall/EZcall/android/app/src/main/java/app/ezcall/android/DeviceProfile.kt:348:55 'field protectionLevel: Int' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/EZcall/EZcall/android/app/src/main/java/app/ezcall/android/DeviceProfile.kt:348:90 'static field PROTECTION_MASK_BASE: Int' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/EZcall/EZcall/android/app/src/main/java/app/ezcall/android/RelayService.kt:4695:52 'static field EXTRA_INCOMING_NUMBER: String' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/EZcall/EZcall/android/app/src/main/java/app/ezcall/android/SenderDialerActivity.kt:417:83 'static field AVAILABLE_PHONE_ACCOUNTS: String' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/EZcall/EZcall/android/app/src/main/java/app/ezcall/android/SenderLocalHotspot.kt:11:8 'class WifiConfiguration : Any, Parcelable' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/EZcall/EZcall/android/app/src/main/java/app/ezcall/android/SenderLocalHotspot.kt:49:81 'static field LOCATION_MODE: String' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/EZcall/EZcall/android/app/src/main/java/app/ezcall/android/SenderWifiControl.kt:6:8 'class WifiConfiguration : Any, Parcelable' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/EZcall/EZcall/android/shared/src/main/java/app/ezcall/android/LanAudio.kt:386:73 'val allNetworks: Array<(out) Network!>' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/EZcall/EZcall/android/shared/src/main/java/app/ezcall/android/ModalSheet.kt:58:61 'static field SOFT_INPUT_ADJUST_RESIZE: Int' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/EZcall/EZcall/android/shared/src/main/java/app/ezcall/android/RecordingLanTransfer.kt:412:32 'val allNetworks: Array<(out) Network!>' is deprecated. Deprecated in Java.
+
+> Task :app:compileDebugJavaWithJavac
+> Task :app:processDebugJavaRes
+> Task :app:bundleDebugClassesToCompileJar
+> Task :app:bundleDebugClassesToRuntimeJar
+> Task :app:compileDebugUnitTestKotlin
+> Task :app:compileDebugUnitTestJavaWithJavac
+> Task :app:processDebugUnitTestJavaRes
+> Task :app:testDebugUnitTest
+
+BUILD SUCCESSFUL in 1m 1s
+29 actionable tasks: 28 executed, 1 up-to-date
+Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.5.1/userguide/configuration_cache_enabling.html
