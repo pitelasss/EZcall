@@ -363,6 +363,7 @@ internal class RelayService : Service() {
     private var pendingDial: Dial? = null
     private var canceledNativeDial: CanceledDial? = null
     private var ambiguousLegacyCall: String? = null
+    private var secondRing: SecondRing? = null
     private var endingLegacyCall: LegacyEnd? = null
     private var callTones: CallTones? = null
     private var playingTones = false
@@ -413,6 +414,9 @@ internal class RelayService : Service() {
     }
 
     private class EndTone(val callId: String, val finish: Runnable)
+
+    /** Another call rings during [callId]. [original] is Telecom's ID of the call in progress, when it can be read. */
+    private class SecondRing(val callId: String, val original: java.util.concurrent.FutureTask<String?>)
 
     internal data class Dial(val id: String, val address: String, val deadline: Long, val sim: Int? = null) {
         fun canCancel(request: String, active: Call?, now: Long) = id == request && active == null && now < deadline
@@ -726,6 +730,14 @@ internal class RelayService : Service() {
                     Log.i("EzcallRelay", "Call audio is not ready before the answer; waiting for the answer")
                     sendAudioState(callId, retrying = true)
                     scheduleAudioRetry(callId, if (stoppedTones) AUDIO_RETRY_MS else AUDIO_UNANSWERED_RETRY_MS)
+                    return@post
+                }
+                // The call waiting tone moves the call to the earpiece, so no attempt can work until it stops.
+                if ((failed || restart != null) && secondRing?.callId == callId &&
+                    canRetryAudio(callId) && manualMediaRetry != callId && cocRecovery?.call != callId) {
+                    Log.i("EzcallRelay", "Call audio waits until the other call stops ringing")
+                    sendAudioState(callId, retrying = true)
+                    scheduleAudioRetry(callId, AUDIO_UNANSWERED_RETRY_MS)
                     return@post
                 }
                 // Some HALs publish TX well after MODE_IN_CALL. Retry the same mode once after answer.
@@ -2848,7 +2860,8 @@ internal class RelayService : Service() {
                 }
             }, 8_000)
         } else {
-            sendCallError(id, "End this call on Android.", receiver)
+            sendCallError(id, if (secondRing?.callId == id) "Another call is ringing. Try again when it stops, or end this call on Android."
+                else "End this call on Android.", receiver)
         }
     }
 
@@ -4683,8 +4696,10 @@ internal class RelayService : Service() {
         if (call?.sim?.let { it != sim } == true) return
         when (intent.getStringExtra(TelephonyManager.EXTRA_STATE)) {
             TelephonyManager.EXTRA_STATE_RINGING -> {
-                if (call?.state == "active") {
-                    ambiguousLegacyCall = call?.id
+                call?.takeIf { it.state == "active" }?.let {
+                    // An earlier ring that stayed unclear can have replaced the original call already.
+                    if (ambiguousLegacyCall != it.id) watchSecondRing(it.id)
+                    ambiguousLegacyCall = it.id
                     return
                 }
                 pendingDial?.let {
@@ -4707,6 +4722,11 @@ internal class RelayService : Service() {
             TelephonyManager.EXTRA_STATE_OFFHOOK -> {
                 if (call == null && pendingDial == null &&
                     (phoneCommand?.startsWith("ussd_") == true || phoneSession != null)) return
+                secondRing?.takeIf { it.callId == call?.id }?.let {
+                    secondRing = null
+                    resumeAfterSecondRing(it)
+                    return
+                }
                 if (call?.state != "active") Log.i("EzcallRelay", "Cellular OFFHOOK")
                 cancelAnonymousRing()
                 val dial = pendingDial?.takeIf { call == null && SystemClock.elapsedRealtime() < it.deadline }
@@ -4789,6 +4809,7 @@ internal class RelayService : Service() {
         endTone = null
         callTones = null
         ambiguousLegacyCall = null
+        secondRing = null
         val current = call
         val requestReceiver = endingLegacyCall?.takeIf { it.callId == current?.id }?.receiver
         endingLegacyCall = null
@@ -4816,6 +4837,49 @@ internal class RelayService : Service() {
         updateLocalHotspotForCall()
         stopRecordingIfCallInactive()
         RelayState.setRecordingAvailable(null)
+    }
+
+    private fun watchSecondRing(id: String) {
+        Log.i("EzcallRelay", "Another call is ringing during this call")
+        val original = java.util.concurrent.FutureTask<String?> {
+            CellularCallList.activeBehindRing(CallAudio.Setup.cellularCalls(this))
+        }
+        secondRing = SecondRing(id, original)
+        kotlin.concurrent.thread(name = "ezcall-second-ring", isDaemon = true) { original.run() }
+    }
+
+    /**
+     * The other call stopped ringing, or was answered on this phone. Both look the same without the Phone role,
+     * so compare Telecom's calls before trusting this call again.
+     */
+    private fun resumeAfterSecondRing(ring: SecondRing) {
+        kotlin.concurrent.thread(name = "ezcall-second-ring-end", isDaemon = true) {
+            val original = runCatching { ring.original.get(5, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull()
+            var same = false
+            // Telecom can list the finished call for a moment longer.
+            for (check in 0 until SECOND_RING_CHECKS) {
+                if (original == null) break
+                if (check > 0) Thread.sleep(SECOND_RING_CHECK_MS)
+                same = CellularCallList.onlyOriginal(CallAudio.Setup.cellularCalls(this), original)
+                if (same) break
+            }
+            handler.post {
+                val id = ring.callId
+                if (stopped || usingNativeCalls || secondRing != null || call?.id != id || call?.state != "active") return@post
+                Log.i("EzcallRelay", "The other call is over, original call confirmed=$same")
+                if (!same) {
+                    startAudio(id)
+                    return@post
+                }
+                ambiguousLegacyCall = null
+                // The call waiting tone took the call's audio route. Its failures must not count against this call.
+                audioRetryBudget.reset()
+                if (audioCall == null && canRetryAudio(id)) {
+                    sendAudioState(id, retrying = true)
+                    scheduleAudioRetry(id, AUDIO_ANSWER_SETTLE_MS)
+                }
+            }
+        }
     }
 
     private fun cancelAnonymousRing() {
@@ -5515,6 +5579,8 @@ internal class RelayService : Service() {
         private const val DIAL_TIMEOUT_MS = 15_000L
         private const val LEGACY_END_RECEIPT_MS = 30_000L
         private const val LEGACY_IDLE_RECHECK_MS = 300L
+        private const val SECOND_RING_CHECKS = 4
+        private const val SECOND_RING_CHECK_MS = 400L
         private const val OUTAGE_GRACE_MS = 20_000L
         private const val AUDIO_SETUP_TIMEOUT_MS = 30_000L
         private const val AUDIO_RECEIVER_TIMEOUT_MS = 15_000L

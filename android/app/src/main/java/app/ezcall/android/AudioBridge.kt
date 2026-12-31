@@ -56,6 +56,7 @@ internal object AudioBridge {
     // An empty payload starts watching a call. CALL_END_READ asks why that call ended.
     const val CALL_END = 0x56
     const val CALL_END_READ: Byte = 1
+    const val CALL_LIST = 0x57
 
     fun validEndRequest(expected: Int, actual: Int, ageMs: Long) =
         expected in 1..2 && expected == actual && ageMs in 0L..750L

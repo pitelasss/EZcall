@@ -150,6 +150,10 @@ class CallAudioServer private constructor(private val token: ByteArray) {
                         if (read) log("Unanswered call ended: $end, telecom records=${records.telecom.size}, registry=${records.registry.size}")
                         AudioBridge.write(output, AudioBridge.CALL_END, byteArrayOf(end.wire.toByte()))
                     }
+                    AudioBridge.CALL_LIST -> {
+                        require(payload.isEmpty())
+                        AudioBridge.write(output, AudioBridge.CALL_LIST, CellularCallList.encode(CellularCallList.read()))
+                    }
                     AudioBridge.NETWORK -> {
                         val result = runCatching { SenderNetworkControl.respond(AudioProcessContext.context, payload, ::log) }
                         AudioBridge.write(output, AudioBridge.NETWORK, result.getOrElse { "{}".toByteArray() })

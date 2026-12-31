@@ -889,6 +889,19 @@ internal class CallAudio(private val context: Context, private val events: Event
             }
         }
 
+        /** Asks which calls Telecom holds. Blocks briefly; null means the component can't tell. */
+        fun cellularCalls(context: Context): Map<String, String>? {
+            val current = open(context) ?: return null
+            return current.socket.use { socket ->
+                runCatching {
+                    socket.soTimeout = 3_000
+                    AudioBridge.write(current.output, AudioBridge.CALL_LIST)
+                    val (type, payload) = AudioBridge.read(current.input)
+                    if (type == AudioBridge.CALL_LIST) CellularCallList.decode(payload) else null
+                }.getOrNull()
+            }
+        }
+
         fun awaitCellularAnswer(context: Context, onRinging: () -> Unit = {}): Boolean {
             try {
                 var opened: Link? = null
